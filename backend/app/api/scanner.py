@@ -40,43 +40,93 @@ SET_2_SYMBOLS: List[str] = [
 ]
 
 _SCANNER_CACHE: Dict[str, Any] = {}
-_CACHE_TTL_SECONDS = 900  # 15 minutes
+_CACHE_TTL_SECONDS = 300  # 5 minutes during active market hours
 
 
-async def _fetch_daily_candles(symbol: str, days: int = 75) -> Optional[pd.DataFrame]:
-    """
-    Fetches 75 daily OHLCV bars via yfinance (.NS) so 100-stock bulk scans complete
-    in ~4 seconds without triggering Angel One's 3 req/sec historical candle rate limit.
-    """
+def _extract_symbol_df(
+    bulk_df: pd.DataFrame, ticker: str, days: int = 75
+) -> Optional[pd.DataFrame]:
+    """Extracts and cleans a single ticker's OHLCV DataFrame from a batched yf.download result."""
     try:
-        ticker = f"{symbol}.NS"
-        hist = await asyncio.to_thread(
-            yf.download,
-            ticker,
-            period="4mo",
-            interval="1d",
-            progress=False,
-            auto_adjust=False,
-            threads=False,
-        )
-        if hist is not None and not hist.empty:
-            if isinstance(hist.columns, pd.MultiIndex):
-                hist.columns = hist.columns.get_level_values(0)
-            df = hist.rename(
-                columns={
-                    "Open": "open",
-                    "High": "high",
-                    "Low": "low",
-                    "Close": "close",
-                    "Volume": "volume",
-                }
-            )[["open", "high", "low", "close", "volume"]].dropna()
-            if len(df) >= 42:
-                return df.tail(days).reset_index(drop=True)
-    except Exception as exc:
-        logger.debug(f"yfinance fetch skipped for {symbol}: {exc}")
+        if bulk_df is None or bulk_df.empty:
+            return None
+        if isinstance(bulk_df.columns, pd.MultiIndex):
+            if ticker not in bulk_df.columns.get_level_values(0):
+                return None
+            sub = bulk_df[ticker].copy()
+        else:
+            sub = bulk_df.copy()
 
+        df = sub.rename(
+            columns={
+                "Open": "open",
+                "High": "high",
+                "Low": "low",
+                "Close": "close",
+                "Volume": "volume",
+            }
+        )[["open", "high", "low", "close", "volume"]].dropna()
+
+        if len(df) >= 42:
+            return df.tail(days).reset_index(drop=True)
+    except Exception as exc:
+        logger.debug(f"Failed parsing {ticker}: {exc}")
     return None
+
+
+def _batch_fetch_all_candles(
+    symbols: List[str], days: int = 75
+) -> Dict[str, pd.DataFrame]:
+    """
+    Downloads OHLCV bars in 2 clean batches of 50 tickers instead of 100 separate
+    HTTP sessions, avoiding Yahoo Finance IP rate limits and staying well under 512 MB RAM.
+    """
+    parsed: Dict[str, pd.DataFrame] = {}
+    chunk_size = 50
+
+    for i in range(0, len(symbols), chunk_size):
+        chunk = symbols[i : i + chunk_size]
+        tickers_str = " ".join(f"{sym}.NS" for sym in chunk)
+        try:
+            bulk_df = yf.download(
+                tickers=tickers_str,
+                period="4mo",
+                interval="1d",
+                group_by="ticker",
+                progress=False,
+                auto_adjust=False,
+                threads=True,
+            )
+            for sym in chunk:
+                df = _extract_symbol_df(bulk_df, f"{sym}.NS", days=days)
+                if df is not None:
+                    parsed[sym] = df
+        except Exception as exc:
+            logger.warning(f"Batch download failed for chunk {i // chunk_size + 1}: {exc}")
+
+    # Single-ticker fallback only for any symbols missed in bulk download
+    missing = [s for s in symbols if s not in parsed]
+    if missing:
+        logger.info(f"Retrying {len(missing)} missed symbols individually...")
+        for sym in missing[:15]:  # Cap fallback retries to avoid slowdowns
+            try:
+                hist = yf.Ticker(f"{sym}.NS").history(period="4mo", interval="1d", auto_adjust=False)
+                if hist is not None and not hist.empty:
+                    df = hist.rename(
+                        columns={
+                            "Open": "open",
+                            "High": "high",
+                            "Low": "low",
+                            "Close": "close",
+                            "Volume": "volume",
+                        }
+                    )[["open", "high", "low", "close", "volume"]].dropna()
+                    if len(df) >= 42:
+                        parsed[sym] = df.tail(days).reset_index(drop=True)
+            except Exception:
+                continue
+
+    return parsed
 
 
 def _analyze_drift_and_patterns(df: pd.DataFrame) -> Dict[str, Any]:
@@ -190,23 +240,8 @@ def _analyze_drift_and_patterns(df: pd.DataFrame) -> Dict[str, Any]:
             f"Volume Surge: {vol_ratio}x | ATR: {atr_pct}%",
         ],
         "composite_rank": composite_rank,
-        "source_mode": "PATTERN_MATCH",
+        "source_mode": "BATCHED_PATTERN_MATCH",
     }
-
-
-async def _evaluate_with_semaphore(
-    sem: asyncio.Semaphore, symbol: str, set_number: int
-) -> Optional[Dict[str, Any]]:
-    async with sem:
-        df = await _fetch_daily_candles(symbol, days=75)
-        if df is None or df.empty:
-            return None
-        metrics = _analyze_drift_and_patterns(df)
-        return {
-            "symbol": symbol,
-            "set_number": set_number,
-            **metrics,
-        }
 
 
 @router.get("/scanner/top100")
@@ -214,21 +249,36 @@ async def scan_top_100_stocks(
     mode: Literal["ALL", "BUY_ONLY"] = Query("ALL"),
     top_k: int = Query(5, ge=1, le=10),
     scan_both: bool = Query(True),
+    force_refresh: bool = Query(False),
 ):
     now = time.time()
     cached = _SCANNER_CACHE.get("dual_set_raw")
 
-    if cached and (now - cached["timestamp"] < _CACHE_TTL_SECONDS):
+    if not force_refresh and cached and (now - cached["timestamp"] < _CACHE_TTL_SECONDS):
         evaluated_all = cached["data"]
     else:
-        sem = asyncio.Semaphore(8)  # 8 concurrent downloads -> finishes all 100 stocks in ~4 seconds
-        tasks = [_evaluate_with_semaphore(sem, sym, 1) for sym in SET_1_SYMBOLS]
-        if scan_both:
-            tasks.extend(_evaluate_with_semaphore(sem, sym, 2) for sym in SET_2_SYMBOLS)
+        target_symbols = SET_1_SYMBOLS + (SET_2_SYMBOLS if scan_both else [])
+        set_lookup = {s: 1 for s in SET_1_SYMBOLS}
+        set_lookup.update({s: 2 for s in SET_2_SYMBOLS})
 
-        results = await asyncio.gather(*tasks)
-        evaluated_all = [r for r in results if r is not None]
-        _SCANNER_CACHE["dual_set_raw"] = {"timestamp": now, "data": evaluated_all}
+        candle_map = await asyncio.to_thread(_batch_fetch_all_candles, target_symbols, 75)
+
+        evaluated_all = []
+        for sym in target_symbols:
+            df = candle_map.get(sym)
+            if df is None or df.empty:
+                continue
+            metrics = _analyze_drift_and_patterns(df)
+            evaluated_all.append(
+                {
+                    "symbol": sym,
+                    "set_number": set_lookup[sym],
+                    **metrics,
+                }
+            )
+
+        if evaluated_all:
+            _SCANNER_CACHE["dual_set_raw"] = {"timestamp": now, "data": evaluated_all}
 
     def filter_set(set_num: int) -> List[Dict[str, Any]]:
         items = [
