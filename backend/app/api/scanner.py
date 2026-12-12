@@ -9,6 +9,8 @@ import yfinance as yf
 from fastapi import APIRouter, Query
 from loguru import logger
 
+from app.quant.signals import recommend_execution_product
+
 router = APIRouter(tags=["scanner"])
 
 # Set 1: Top 50 Nifty Large-Caps
@@ -195,24 +197,19 @@ def _analyze_drift_and_patterns(df: pd.DataFrame) -> Dict[str, Any]:
     else:
         direction = "SELL"
 
-    # Balanced Intraday (MIS) vs Delivery (CNC) logic
-    if direction == "SELL":
-        recommended_product = "INTRADAY"
-        product_reason = (
-            "Short-selling on NSE cash equity is permitted only under Intraday (MIS) square-off."
-        )
-    elif trigger_window == "7d" and (atr_pct >= 3.0 or (abs(ret_7d) >= 6.0 and vol_ratio >= 1.5)):
-        recommended_product = "INTRADAY"
-        product_reason = (
-            f"Sharp 7-day spike ({ret_7d:+.1f}%) with high daily volatility ({atr_pct}% ATR) "
-            f"and {vol_ratio}x volume favors same-day Intraday (MIS) momentum capture."
-        )
-    else:
-        recommended_product = "DELIVERY"
-        product_reason = (
-            f"Sustained {trigger_window.upper()} trend (15D: {ret_15d:+.1f}%, 30D: {ret_30d:+.1f}%, "
-            f"40D: {ret_40d:+.1f}%) with {atr_pct}% ATR favors Delivery (CNC) positional hold."
-        )
+    # Use shared quant signal rules so Scanner & Multi-Agent Analysis stay consistent
+    recommended_product, product_reason = recommend_execution_product(
+        direction=direction,
+        current_price=current_price,
+        atr=atr_14,
+        drift_metrics={
+            "return_7d_pct": ret_7d,
+            "return_15d_pct": ret_15d,
+            "return_30d_pct": ret_30d,
+            "return_40d_pct": ret_40d,
+            "volume_surge_ratio": vol_ratio,
+        },
+    )
 
     composite_rank = round((max_z * 25.0) + (vol_ratio * 10.0) + abs(ret_30d) * 0.6, 2)
     agent_score = min(98, max(52, int(55 + max_z * 12 + vol_ratio * 4)))
