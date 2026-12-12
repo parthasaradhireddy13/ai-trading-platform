@@ -1,5 +1,6 @@
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.graph.state import TradingState
 from app.graph.nodes import (
@@ -38,7 +39,7 @@ def create_trading_workflow():
     builder.add_edge("risk_agent", "proposal_agent")
     builder.add_edge("proposal_agent", END)
 
-    checkpointer = MemorySaver()
+    checkpointer = MemorySaver(serde=JsonPlusSerializer(pickle_fallback=True))
     return builder.compile(checkpointer=checkpointer)
 
 
