@@ -18,6 +18,19 @@ from app.services.angel_connection import get_angel_client_for_profile
 from app.api.watchlist import fetch_angel_quote
 
 
+def _to_native(obj: Any) -> Any:
+    """Recursively converts numpy/pandas scalar types to native Python types for msgpack."""
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if hasattr(obj, "item"):  # numpy.float64, numpy.int64, numpy.bool_, etc.
+        return obj.item()
+    if isinstance(obj, dict):
+        return {str(k): _to_native(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_native(v) for v in obj]
+    return obj
+
+
 async def market_data_node(state: TradingState) -> Dict[str, Any]:
     """MarketDataAgent: Fetches 75-day historical bars (covers 7/15/30/40D windows) and syncs live LTP."""
     logger.info("node_start", agent="MarketDataAgent", symbol=state["symbol"])
@@ -40,9 +53,9 @@ async def market_data_node(state: TradingState) -> Dict[str, Any]:
             quote = await asyncio.to_thread(fetch_angel_quote, client, clean_symbol)
             if quote and quote.price > 0:
                 latest_bar = data.bars[-1]
-                latest_bar.close = quote.price
-                latest_bar.high = max(latest_bar.high, quote.price)
-                latest_bar.low = min(latest_bar.low, quote.price)
+                latest_bar.close = float(quote.price)
+                latest_bar.high = float(max(latest_bar.high, quote.price))
+                latest_bar.low = float(min(latest_bar.low, quote.price))
 
         return {"market_data": data, "status": "MARKET_DATA_FETCHED"}
     except Exception as e:
@@ -59,7 +72,7 @@ async def quant_node(state: TradingState) -> Dict[str, Any]:
         return {"status": "SKIPPED_QUANT"}
 
     indicators = calculate_indicators(state["market_data"])
-    drift_metrics = detect_sudden_drift_and_raise(state["market_data"].bars)
+    drift_metrics = _to_native(detect_sudden_drift_and_raise(state["market_data"].bars))
     return {
         "indicators": indicators,
         "drift_metrics": drift_metrics,
@@ -121,20 +134,20 @@ async def signal_node(state: TradingState) -> Dict[str, Any]:
         trade_mode_filter=trade_mode_filter,
     )
 
-    current_price = market_data.bars[-1].close if market_data and market_data.bars else 0.0
+    current_price = float(market_data.bars[-1].close) if market_data and market_data.bars else 0.0
     rec_product, product_reason = recommend_execution_product(
         direction=action,
         current_price=current_price,
-        atr=indicators.atr,
+        atr=float(indicators.atr) if indicators.atr is not None else None,
         drift_metrics=drift_metrics,
     )
 
     return {
-        "signal": action,
-        "confidence_score": score,
-        "recommended_product": rec_product,
-        "product_reason": product_reason,
-        "signal_rationale": rationale,
+        "signal": str(action),
+        "confidence_score": int(score),
+        "recommended_product": str(rec_product),
+        "product_reason": str(product_reason),
+        "signal_rationale": [str(r) for r in rationale],
         "status": "SIGNAL_GENERATED",
     }
 
@@ -148,7 +161,7 @@ async def risk_node(state: TradingState) -> Dict[str, Any]:
     if not market_data or not indicators or not indicators.atr or signal == "HOLD":
         return {"risk": None, "status": "RISK_INACTIVE"}
 
-    current_price = market_data.bars[-1].close
+    current_price = float(market_data.bars[-1].close)
     atr = float(indicators.atr)
     account_equity = float(state.get("account_equity", 100000.0))
 
@@ -158,7 +171,7 @@ async def risk_node(state: TradingState) -> Dict[str, Any]:
         else:
             risk = calculate_short_risk(account_equity, current_price, atr)
 
-        return {"risk": risk.model_dump(), "status": "RISK_CALCULATED"}
+        return {"risk": _to_native(risk.model_dump()), "status": "RISK_CALCULATED"}
     except Exception as e:
         logger.error(f"Risk calculation failed: {e}")
         return {"risk": None, "status": "RISK_FAILED"}
@@ -173,19 +186,19 @@ async def proposal_node(state: TradingState) -> Dict[str, Any]:
     indicators = state.get("indicators")
     sentiment = state.get("sentiment")
     signal = state.get("signal", "HOLD")
-    confidence_score = state.get("confidence_score", 50)
-    drift_metrics = state.get("drift_metrics") or {}
+    confidence_score = int(state.get("confidence_score", 50))
+    drift_metrics = _to_native(state.get("drift_metrics") or {})
     rec_product = state.get("recommended_product", "DELIVERY")
     product_reason = state.get("product_reason", "")
 
-    current_price = market_data.bars[-1].close if market_data and market_data.bars else 0.0
+    current_price = float(market_data.bars[-1].close) if market_data and market_data.bars else 0.0
 
     if signal in ["BUY", "SELL"] and risk:
-        risk_payload = risk if isinstance(risk, dict) else risk.model_dump()
+        risk_payload = _to_native(risk if isinstance(risk, dict) else risk.model_dump())
         entry_price = round(current_price, 2)
-        stop_loss = round(risk_payload.get("stop_loss", 0.0), 2)
-        take_profit = round(risk_payload.get("take_profit", 0.0), 2)
-        position_size = risk_payload.get("position_size", 0)
+        stop_loss = round(float(risk_payload.get("stop_loss", 0.0)), 2)
+        take_profit = round(float(risk_payload.get("take_profit", 0.0)), 2)
+        position_size = int(risk_payload.get("position_size", 0))
 
         daily_vol = float(indicators.atr or (current_price * 0.015))
         distance = abs(take_profit - entry_price)
@@ -218,7 +231,7 @@ async def proposal_node(state: TradingState) -> Dict[str, Any]:
 
     exec_mode = "PAPER" if app_state.get("paper_trading", True) else "LIVE"
 
-    proposal_data = {
+    proposal_data = _to_native({
         "request_id": state["request_id"],
         "symbol": state["symbol"],
         "exchange": state.get("exchange", "NSE"),
@@ -243,7 +256,7 @@ async def proposal_node(state: TradingState) -> Dict[str, Any]:
         "rationale": state.get("signal_rationale", []),
         "execution_mode": exec_mode,
         "status": "PENDING_HUMAN_APPROVAL",
-    }
+    })
 
     canonical_json = json.dumps(proposal_data, sort_keys=True, default=str)
     proposal_hash = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
