@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
   Menu,
@@ -13,8 +14,13 @@ import {
   CheckCircle,
   AlertCircle,
   Radar,
+  KeyRound,
+  LogOut,
 } from 'lucide-react';
 import { api } from './lib/api';
+import { supabase } from './lib/supabase';
+import { AuthScreen } from './components/AuthScreen';
+import { BrokerSettingsModal } from './components/BrokerSettingsModal';
 import { AnalysisForm } from './components/AnalysisForm';
 import { ProposalCard } from './components/ProposalCard';
 import { TradingChart } from './components/TradingChart';
@@ -45,6 +51,10 @@ interface ModalConfig {
 }
 
 function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState(false);
+
   const [backendStatus, setBackendStatus] = useState<string>('Checking connection...');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -123,6 +133,21 @@ function App() {
   };
 
   useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+
     api
       .get('/health')
       .then((res) => setBackendStatus(`Connected (Env: ${res.data.env})`))
@@ -137,7 +162,7 @@ function App() {
       .catch((err) => console.error('Failed to load settings:', err));
 
     return () => clearSimulationTimers();
-  }, []);
+  }, [session]);
 
   const handleToggleMode = async () => {
     if (isPaperTrade) {
@@ -342,6 +367,18 @@ function App() {
     setIsAnalyzing(false);
   };
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-gray-950 text-gray-400 flex items-center justify-center font-mono text-sm">
+        Loading secure session...
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <AuthScreen />;
+  }
+
   return (
     <div className="min-h-screen bg-gray-900 text-gray-100 flex flex-col relative overflow-hidden">
       {/* TOAST NOTIFICATION */}
@@ -520,6 +557,23 @@ function App() {
             <ServerCog size={16} />
             <span className="text-[11px] font-bold uppercase tracking-wider hidden sm:block">Agents</span>
           </button>
+
+          <button
+            onClick={() => setIsBrokerModalOpen(true)}
+            className="flex items-center gap-2 p-1.5 px-3 bg-emerald-900/20 rounded border border-emerald-700/50 hover:border-emerald-400 text-emerald-300 transition-colors"
+            title="Connect Angel One & Telegram"
+          >
+            <KeyRound size={16} />
+            <span className="text-[11px] font-bold uppercase tracking-wider hidden sm:block">Broker Keys</span>
+          </button>
+
+          <button
+            onClick={() => supabase.auth.signOut()}
+            className="p-1.5 bg-gray-900 rounded border border-gray-700 hover:border-red-500 text-gray-400 hover:text-red-400 transition-colors"
+            title="Sign Out"
+          >
+            <LogOut size={16} />
+          </button>
         </div>
       </header>
 
@@ -647,6 +701,13 @@ function App() {
             preferred_product: product,
           });
         }}
+      />
+
+      {/* BROKER & TELEGRAM SETUP MODAL */}
+      <BrokerSettingsModal
+        isOpen={isBrokerModalOpen}
+        onClose={() => setIsBrokerModalOpen(false)}
+        onSaved={(msg) => showToast(msg, 'success')}
       />
     </div>
   );
