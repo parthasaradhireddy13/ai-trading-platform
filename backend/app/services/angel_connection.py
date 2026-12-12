@@ -64,3 +64,8 @@ def get_angel_client_for_profile(
             else:
                 logger.error(f"ANGEL ONE ERROR for user={user_id}: {e}")
             return None
+
+
+def get_angel_client(force_refresh: bool = False) -> Optional[SmartConnect]:
+    """Backwards-compatible wrapper so legacy imports don't fail on startup."""
+    return None
