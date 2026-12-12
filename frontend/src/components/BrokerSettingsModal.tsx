@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { X, KeyRound, Send, CheckCircle2, Trash2, Shield } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { X, KeyRound, Send, CheckCircle2, Trash2, Shield, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 
 interface Props {
@@ -13,6 +13,8 @@ export function BrokerSettingsModal({ isOpen, onClose, onSaved }: Props) {
   const [maskedClientId, setMaskedClientId] = useState<string | null>(null);
   const [telegramConnected, setTelegramConnected] = useState(false);
   const [telegramUrl, setTelegramUrl] = useState('');
+  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [apiKey, setApiKey] = useState('');
   const [clientId, setClientId] = useState('');
@@ -21,24 +23,35 @@ export function BrokerSettingsModal({ isOpen, onClose, onSaved }: Props) {
   const [budget, setBudget] = useState('5000');
   const [saving, setSaving] = useState(false);
 
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
+    setLoadingSettings(true);
+    setLoadError(null);
     try {
       const res = await api.get('/settings/me');
-      setBrokerConnected(res.data.broker_connected);
-      setMaskedClientId(res.data.angel_client_id_masked);
-      setTelegramConnected(res.data.telegram_connected);
-      setTelegramUrl(res.data.telegram_connect_url);
+      setBrokerConnected(Boolean(res.data.broker_connected));
+      setMaskedClientId(res.data.angel_client_id_masked || null);
+      setTelegramConnected(Boolean(res.data.telegram_connected));
+      setTelegramUrl(res.data.telegram_connect_url || '');
       setBudget(String(res.data.trade_budget_inr || 5000));
     } catch (err) {
       console.error('Failed to load broker settings', err);
+      setLoadError('Could not load connection status. Click refresh to retry.');
+    } finally {
+      setLoadingSettings(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    loadSettings();
+
+    // Auto-refresh status when user switches back from Telegram tab/app
+    const handleFocus = () => {
       loadSettings();
-    }
-  }, [isOpen]);
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [isOpen, loadSettings]);
 
   if (!isOpen) return null;
 
@@ -46,13 +59,15 @@ export function BrokerSettingsModal({ isOpen, onClose, onSaved }: Props) {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.post('/settings/me', {
-        angel_api_key: apiKey || null,
-        angel_client_id: clientId || null,
-        angel_password: password || null,
-        angel_totp_secret: totpSecret || null,
+      const payload: Record<string, string | number | null> = {
         trade_budget_inr: parseFloat(budget) || 5000,
-      });
+      };
+      if (apiKey.trim()) payload.angel_api_key = apiKey.trim();
+      if (clientId.trim()) payload.angel_client_id = clientId.trim();
+      if (password.trim()) payload.angel_password = password.trim();
+      if (totpSecret.trim()) payload.angel_totp_secret = totpSecret.trim();
+
+      await api.post('/settings/me', payload);
       setApiKey('');
       setClientId('');
       setPassword('');
@@ -85,12 +100,33 @@ export function BrokerSettingsModal({ isOpen, onClose, onSaved }: Props) {
             <KeyRound size={17} className="text-blue-400" />
             Broker & Telegram Setup
           </h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-white p-1 rounded">
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={loadSettings}
+              disabled={loadingSettings}
+              title="Refresh status"
+              className="text-gray-400 hover:text-white p-1 rounded disabled:opacity-50"
+            >
+              <RefreshCw size={15} className={loadingSettings ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-gray-400 hover:text-white p-1 rounded"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 space-y-5 max-h-[82vh] overflow-y-auto">
+          {loadError && (
+            <div className="text-xs text-red-400 bg-red-950/40 border border-red-800/50 rounded-lg px-3 py-2">
+              {loadError}
+            </div>
+          )}
+
           {/* 1-CLICK TELEGRAM LINK */}
           <div className="bg-gray-950 border border-gray-800 rounded-lg p-4 flex items-center justify-between gap-4">
             <div>
@@ -109,15 +145,23 @@ export function BrokerSettingsModal({ isOpen, onClose, onSaved }: Props) {
               <span className="shrink-0 inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400 bg-emerald-950/50 border border-emerald-700/50 px-3 py-1.5 rounded-full">
                 <CheckCircle2 size={14} /> Linked
               </span>
-            ) : (
+            ) : telegramUrl ? (
               <a
                 href={telegramUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="shrink-0 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition-colors"
               >
                 Connect Telegram
               </a>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="shrink-0 bg-gray-800 text-gray-400 text-xs font-bold px-3.5 py-2 rounded-lg cursor-not-allowed"
+              >
+                {loadingSettings ? 'Loading...' : 'Unavailable'}
+              </button>
             )}
           </div>
 
