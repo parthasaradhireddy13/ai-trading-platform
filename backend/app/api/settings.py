@@ -15,7 +15,11 @@ router = APIRouter(prefix="/settings", tags=["Settings"])
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 BOT_USERNAME = "partha_trade_guard_bot"
 
-_VIRTUAL_EQUITY = 100000.0
+# Shared state imported by analysis.py and other modules
+app_state = {
+    "paper_trading": app_settings.paper_trading,
+    "virtual_equity": 100000.0,
+}
 
 
 class BrokerSettingsIn(BaseModel):
@@ -29,23 +33,24 @@ class BrokerSettingsIn(BaseModel):
 @router.get("")
 async def get_global_trading_settings():
     return {
-        "paper_trading": app_settings.paper_trading,
-        "virtual_equity": _VIRTUAL_EQUITY,
+        "paper_trading": app_state["paper_trading"],
+        "virtual_equity": app_state["virtual_equity"],
     }
 
 
 @router.post("/toggle-mode")
 async def toggle_trading_mode(body: dict):
-    app_settings.paper_trading = bool(body.get("paper_trading", True))
-    app_settings.live_trading = not app_settings.paper_trading
-    return {"paper_trading": app_settings.paper_trading}
+    is_paper = bool(body.get("paper_trading", True))
+    app_state["paper_trading"] = is_paper
+    app_settings.paper_trading = is_paper
+    app_settings.live_trading = not is_paper
+    return {"paper_trading": app_state["paper_trading"]}
 
 
 @router.post("/reset-equity")
 async def reset_virtual_equity(body: dict):
-    global _VIRTUAL_EQUITY
-    _VIRTUAL_EQUITY = float(body.get("amount", 100000.0))
-    return {"virtual_equity": _VIRTUAL_EQUITY}
+    app_state["virtual_equity"] = float(body.get("amount", 100000.0))
+    return {"virtual_equity": app_state["virtual_equity"]}
 
 
 @router.get("/me")
