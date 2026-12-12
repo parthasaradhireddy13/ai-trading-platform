@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 from datetime import datetime
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -90,8 +90,8 @@ def resolve_nse_token(symbol: str) -> str | None:
 
 
 class AngelMarketDataProvider(MarketDataProvider):
-    def __init__(self):
-        pass
+    def __init__(self, client: Optional[Any] = None):
+        self._client = client
 
     async def get_historical_bars(
         self,
@@ -101,9 +101,9 @@ class AngelMarketDataProvider(MarketDataProvider):
         end: datetime,
         exchange: str = "NSE",
     ) -> MarketDataResponse:
-        client = get_angel_client()
+        client = self._client or get_angel_client()
         if not client:
-            raise RuntimeError("DATA_UNAVAILABLE: Failed to connect to Angel One SmartAPI")
+            raise RuntimeError("DATA_UNAVAILABLE: Connect your Angel One SmartAPI keys in Broker Keys first.")
 
         interval_map = {
             "1Min": "ONE_MINUTE",

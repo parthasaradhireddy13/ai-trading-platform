@@ -14,14 +14,15 @@ from app.quant.indicators import calculate_indicators
 from app.quant.risk import calculate_long_risk, calculate_short_risk
 from app.quant.scanner import detect_sudden_drift_and_raise
 from app.quant.signals import evaluate_trading_rules, recommend_execution_product
-from app.services.angel_connection import get_angel_client
+from app.services.angel_connection import get_angel_client_for_profile
 from app.api.watchlist import fetch_angel_quote
 
 
 async def market_data_node(state: TradingState) -> Dict[str, Any]:
     """MarketDataAgent: Fetches 75-day historical bars (covers 7/15/30/40D windows) and syncs live LTP."""
     logger.info("node_start", agent="MarketDataAgent", symbol=state["symbol"])
-    provider = AngelMarketDataProvider()
+    client = get_angel_client_for_profile(state.get("user_profile"))
+    provider = AngelMarketDataProvider(client=client)
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=75)
 
@@ -34,7 +35,6 @@ async def market_data_node(state: TradingState) -> Dict[str, Any]:
             exchange=state.get("exchange", "NSE"),
         )
 
-        client = get_angel_client()
         clean_symbol = state["symbol"].upper().replace("-EQ", "").replace("NSE:", "")
         if client and len(data.bars) > 0:
             quote = await asyncio.to_thread(fetch_angel_quote, client, clean_symbol)

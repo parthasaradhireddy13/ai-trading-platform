@@ -3,17 +3,18 @@ import json
 import uuid
 import asyncio
 from datetime import datetime, timezone
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logger import logger
+from app.core.security import get_current_user_id, get_user_profile
 from app.db.database import get_db
 from app.db.models.trading import AnalysisRunModel, HumanDecisionModel, TradeProposalModel
 from app.graph.builder import trading_graph
 from app.providers.angel import resolve_nse_token
-from app.services.angel_connection import get_angel_client
+from app.services.angel_connection import get_angel_client_for_profile
 from app.services.paper_execution import simulate_execution, execute_live_angel_order
 from app.api.settings import app_state
 from app.api.watchlist import MASTER_TOKEN_MAP, initialize_token_map, fetch_angel_quote
@@ -37,10 +38,13 @@ def to_dict(data: Any) -> Dict[str, Any]:
 @router.post("/analysis", response_model=AnalysisResponse)
 async def trigger_analysis(
     req: StartAnalysisRequest,
+    user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
     request_id = str(uuid.uuid4())
-    logger.info("analysis_requested", request_id=request_id, symbol=req.symbol)
+    logger.info("analysis_requested", request_id=request_id, symbol=req.symbol, user_id=user_id)
+
+    user_profile = await get_user_profile(user_id)
 
     run_record = AnalysisRunModel(
         id=request_id,
@@ -59,6 +63,7 @@ async def trigger_analysis(
         "timeframe": req.timeframe,
         "account_equity": req.account_equity,
         "trade_mode_filter": req.trade_mode_filter,
+        "user_profile": user_profile,
         "market_data": None,
         "news": [],
         "indicators": None,
@@ -94,7 +99,7 @@ async def trigger_analysis(
         await initialize_token_map()
 
     real_price = 0.0
-    client = get_angel_client()
+    client = get_angel_client_for_profile(user_profile)
     clean_symbol = req.symbol.upper().replace("-EQ", "").replace("NSE:", "").replace("BSE:", "")
 
     if client:
@@ -114,7 +119,7 @@ async def trigger_analysis(
     if real_price == 0.0:
         raise HTTPException(
             status_code=400,
-            detail=f"CRITICAL ERROR: Angel One failed to return a live price for {clean_symbol}.",
+            detail=f"CRITICAL ERROR: Angel One failed to return a live price for {clean_symbol}. Make sure your Angel One keys are saved in Broker Keys.",
         )
 
     entry_price = real_price
